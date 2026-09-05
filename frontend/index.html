@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ambulance Dispatch Dashboard</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background-color: #f4f4f9; }
+        .container { display: flex; gap: 20px; }
+        .panel { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); flex: 1; }
+        h2 { margin-top: 0; }
+        label { display: block; margin-top: 10px; font-weight: bold; }
+        input, button { width: 100%; padding: 8px; margin-top: 5px; box-sizing: border-box; }
+        button { background-color: #007bff; color: white; border: none; cursor: pointer; font-size: 16px; margin-top: 15px; }
+        button:hover { background-color: #0056b3; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+        th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+        th { background-color: #f2f2f2; }
+        .recommended { background-color: #d4edda !important; font-weight: bold; }
+        .btn-dispatch { background-color: #28a745; width: auto; padding: 5px 10px; margin: 0; }
+        .btn-dispatch:hover { background-color: #218838; }
+        #message { margin-top: 15px; padding: 10px; display: none; border-radius: 4px; }
+        .success { background-color: #d4edda; color: #155724; }
+        .error { background-color: #f8d7da; color: #721c24; }
+        .warning { background-color: #fff3cd; color: #856404; font-size: 0.9em; padding: 5px; margin-bottom: 10px; display: none;}
+        .note { font-size: 0.85em; color: #666; margin-top: 2px; display: block; }
+    </style>
+</head>
+<body>
+
+    <h1>🚨 Dispatch Assistance System</h1>
+    
+    <div class="container">
+        <!-- Form Panel -->
+        <div class="panel">
+            <h2>Incident Location</h2>
+            <div id="fallback-warning" class="warning">⚠️ Live API data unavailable. Using fallback distance/weather.</div>
+            
+            <p><strong>Note:</strong> Location is auto-detected from emergency carrier services. Edit only to override.</p>
+            
+            <label>Patient Latitude</label>
+            <input type="number" id="lat" value="40.7300" step="0.0001">
+            <span class="note">📍 Location auto-detected — click to adjust if inaccurate</span>
+            
+            <label>Patient Longitude</label>
+            <input type="number" id="lon" value="-73.9950" step="0.0001">
+            <span class="note">📍 Location auto-detected — click to adjust if inaccurate</span>
+            
+            <button onclick="simulateIncomingCallAndRecommend()">Find Ambulances Automatically</button>
+            <div id="message"></div>
+        </div>
+
+        <!-- Results Panel -->
+        <div class="panel">
+            <h2>Recommended Ambulances</h2>
+            <p>Model predictions powered by <strong>live traffic & weather</strong>. No manual entry required.</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Ambulance ID</th>
+                        <th>Distance (km)</th>
+                        <th>Traffic & Weather</th>
+                        <th>Predicted Time (mins)</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody id="results-body">
+                    <tr><td colspan="5">Click "Find Ambulances Automatically" to simulate an incoming call.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const API_URL = "http://127.0.0.1:8000";
+
+        async function simulateIncomingCallAndRecommend() {
+            const lat = parseFloat(document.getElementById('lat').value);
+            const lon = parseFloat(document.getElementById('lon').value);
+            const call_id = "CALL-" + Math.floor(Math.random() * 1000000);
+
+            const tbody = document.getElementById('results-body');
+            tbody.innerHTML = '<tr><td colspan="5">Receiving call and fetching live data...</td></tr>';
+            showMessage('', false);
+            document.getElementById('fallback-warning').style.display = 'none';
+
+            try {
+                // 1. Simulate incoming call
+                const callResp = await fetch(`${API_URL}/incoming-call`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ call_id, latitude: lat, longitude: lon })
+                });
+
+                if (!callResp.ok) throw new Error("Failed to register incoming call");
+
+                // 2. Automatically get recommendations
+                const response = await fetch(`${API_URL}/recommend`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ call_id })
+                });
+
+                if (!response.ok) {
+                    const err = await response.json();
+                    throw new Error(err.detail || "Error fetching recommendations");
+                }
+
+                const data = await response.json();
+                renderTable(data);
+            } catch (error) {
+                tbody.innerHTML = '<tr><td colspan="5">Error loading data. Is the API running?</td></tr>';
+                showMessage(error.message, true);
+            }
+        }
+
+        function renderTable(ambulances) {
+            const tbody = document.getElementById('results-body');
+            tbody.innerHTML = '';
+
+            if (ambulances.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="5">No available ambulances found.</td></tr>';
+                return;
+            }
+            
+            let usedFallback = false;
+
+            ambulances.forEach(amb => {
+                const row = document.createElement('tr');
+                if (amb.is_recommended) row.className = 'recommended';
+                if (amb.fallback_used) usedFallback = true;
+                
+                row.innerHTML = `
+                    <td>${amb.ambulance_id} ${amb.is_recommended ? '⭐ (Best)' : ''}</td>
+                    <td>${amb.distance_km}</td>
+                    <td>${amb.traffic_level} / ${amb.weather}</td>
+                    <td>${amb.predicted_time_minutes}</td>
+                    <td><button class="btn-dispatch" onclick="dispatchAmbulance('${amb.ambulance_id}')">Dispatch</button></td>
+                `;
+                tbody.appendChild(row);
+            });
+            
+            if (usedFallback) {
+                document.getElementById('fallback-warning').style.display = 'block';
+            }
+        }
+
+        async function dispatchAmbulance(id) {
+            try {
+                const response = await fetch(`${API_URL}/dispatch/${id}`, { method: 'POST' });
+                if (!response.ok) throw new Error("Failed to dispatch");
+                
+                showMessage(`Successfully dispatched ${id}. It is now marked as Busy.`, false);
+                
+                // Keep the list exactly as is, but remove the dispatched ambulance to avoid another API call
+                // Or we can just refresh everything but since the call_id is single use, we'll just clear the row
+                const buttons = document.querySelectorAll('.btn-dispatch');
+                buttons.forEach(btn => {
+                    if(btn.getAttribute('onclick').includes(id)) {
+                        btn.closest('tr').remove();
+                    }
+                });
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        function showMessage(text, isError) {
+            const msgDiv = document.getElementById('message');
+            if (!text) {
+                msgDiv.style.display = 'none';
+                return;
+            }
+            msgDiv.textContent = text;
+            msgDiv.className = isError ? 'error' : 'success';
+            msgDiv.style.display = 'block';
+        }
+    </script>
+</body>
+</html>

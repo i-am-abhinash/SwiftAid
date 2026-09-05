@@ -1,0 +1,6 @@
+@echo off
+echo Starting Ambulance Prediction API...
+start cmd /k "python -m uvicorn api.main:app --host 127.0.0.1 --port 8000"
+echo API started on port 8000.
+echo Opening Dispatcher Dashboard...
+start frontend\index.html
