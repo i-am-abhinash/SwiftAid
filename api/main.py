@@ -1,10 +1,18 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Form, Response
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import os
 import pandas as pd
 import math
+import urllib.request
+import json
+from datetime import datetime
 from typing import Literal, List
+
+from twilio.twiml.voice_response import VoiceResponse
+from twilio.rest import Client
 
 from api.database import init_db, get_db_connection
 
@@ -13,7 +21,6 @@ init_db()
 
 app = FastAPI(title="Ambulance Arrival-Time Prediction API")
 
-from fastapi.middleware.cors import CORSMiddleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -33,28 +40,7 @@ except Exception as e:
     best_model = None
     print(f"Warning: Error loading model: {e}")
 
-class PredictionRequest(BaseModel):
-    distance_km: float = Field(..., gt=0)
-    traffic_level: Literal['Low', 'Medium', 'Heavy']
-    hour: int = Field(..., ge=0, le=23)
-    day_type: Literal['Weekday', 'Weekend']
-    weather: Literal['Clear', 'Rain', 'Storm']
-    road_type: Literal['Highway', 'Local Road', 'Unpaved Road']
-    ambulance_speed_kmph: float = Field(..., gt=0)
-
-class PredictionResponse(BaseModel):
-    predicted_time_minutes: float
-
-class Ambulance(BaseModel):
-    ambulance_id: str
-    latitude: float
-    longitude: float
-    status: str
-
-class IncomingCall(BaseModel):
-    call_id: str
-    latitude: float
-    longitude: float
+weather_cache = {}
 
 class RecommendRequest(BaseModel):
     call_id: str
@@ -68,8 +54,25 @@ class RecommendationResponse(BaseModel):
     traffic_level: str
     weather: str
 
+class Ambulance(BaseModel):
+    ambulance_id: str
+    latitude: float
+    longitude: float
+    status: str
+
+class LocationPayload(BaseModel):
+    latitude: float
+    longitude: float
+    accuracy: float
+
+class TripCompletionRequest(BaseModel):
+    ambulance_id: str
+    predicted_time: float
+    actual_time: float
+    patient_latitude: float
+    patient_longitude: float
+
 def haversine_distance(lat1, lon1, lat2, lon2):
-    import math
     lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
     dlon = lon2 - lon1 
     dlat = lat2 - lat1 
@@ -77,13 +80,6 @@ def haversine_distance(lat1, lon1, lat2, lon2):
     c = 2 * math.asin(math.sqrt(a)) 
     r = 6371
     return c * r
-
-import urllib.request
-import json
-from datetime import datetime
-
-active_incidents = {}
-weather_cache = {}
 
 def get_weather(lat, lon):
     cache_key = f"{round(lat, 2)},{round(lon, 2)}"
@@ -108,8 +104,6 @@ def get_weather(lat, lon):
         return None
 
 def get_routing(origin_lat, origin_lon, dest_lat, dest_lon):
-    # Simulated Google Routes API call
-    # In production, this would make an HTTP request to Google Maps Routes API
     try:
         dist = haversine_distance(origin_lat, origin_lon, dest_lat, dest_lon)
         route_dist = dist * 1.3
@@ -125,57 +119,133 @@ def get_routing(origin_lat, origin_lon, dest_lat, dest_lon):
 def health_check():
     return {"status": "ok", "model_loaded": best_model is not None}
 
-@app.post("/incoming-call")
-def incoming_call(call: IncomingCall):
-    active_incidents[call.call_id] = {
-        "latitude": call.latitude,
-        "longitude": call.longitude,
-        "timestamp": datetime.now()
-    }
-    return {"message": "Incident created", "call_id": call.call_id}
+# ==================== TELEPHONY INTEGRATION ====================
 
-@app.post("/predict", response_model=PredictionResponse)
-def predict(request: PredictionRequest):
-    if best_model is None:
-        raise HTTPException(status_code=503, detail="Model is not loaded.")
-        
-    input_data = pd.DataFrame([{
-        'distance_km': request.distance_km,
-        'traffic_level': request.traffic_level,
-        'hour': request.hour,
-        'day_type': request.day_type,
-        'weather': request.weather,
-        'road_type': request.road_type,
-        'ambulance_speed_kmph': request.ambulance_speed_kmph
-    }])
-    
-    try:
-        prediction = best_model.predict(input_data)[0]
-        prediction = max(1.0, float(prediction))
-        return {"predicted_time_minutes": round(prediction, 2)}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+TWILIO_ACCOUNT_SID = os.environ.get('TWILIO_ACCOUNT_SID')
+TWILIO_AUTH_TOKEN = os.environ.get('TWILIO_AUTH_TOKEN')
+TWILIO_PHONE_NUMBER = os.environ.get('TWILIO_PHONE_NUMBER')
+NGROK_URL = os.environ.get('NGROK_URL', 'http://localhost:8000')
 
-@app.get("/ambulances/available", response_model=List[Ambulance])
-def get_available_ambulances():
+@app.post("/twilio/voice")
+async def twilio_voice(CallSid: str = Form(...), From: str = Form(...)):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT ambulance_id, latitude, longitude, status FROM ambulances WHERE status = 'Available'")
+    cursor.execute('''
+    INSERT INTO incidents (call_sid, caller_number, status, created_at)
+    VALUES (?, ?, ?, ?)
+    ''', (CallSid, From, 'awaiting_location', datetime.now().isoformat()))
+    conn.commit()
+    conn.close()
+    
+    sms_body = f"SwiftAid Emergency: Click here to securely share your GPS location with dispatch: {NGROK_URL}/share-location/{CallSid}"
+    if TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN:
+        try:
+            client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+            client.messages.create(body=sms_body, from_=TWILIO_PHONE_NUMBER, to=From)
+        except Exception as e:
+            print(f"Twilio SMS Error: {e}")
+    else:
+        print(f"[MOCK SMS] To: {From} | Body: {sms_body}")
+
+    response = VoiceResponse()
+    response.say("Thank you for calling Swift Aid Emergency Dispatch. We have sent a text message to your phone. Please click the link to share your exact location. Please stay on the line.", voice='alice')
+    return Response(content=str(response), media_type="application/xml")
+
+@app.get("/share-location/{incident_id}", response_class=HTMLResponse)
+def share_location_page(incident_id: str):
+    html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head><title>SwiftAid Location Sharing</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        body {{ font-family: Arial; text-align: center; padding: 20px; background: #f4f4f9; }}
+        .btn {{ padding: 15px 30px; font-size: 18px; background: #d9534f; color: white; border: none; border-radius: 8px; margin-top: 20px; cursor: pointer; }}
+        #status {{ margin-top: 20px; color: #555; font-weight: bold; }}
+    </style>
+    </head>
+    <body>
+        <h2>🚨 Emergency Location Services</h2>
+        <p>Please share your location to help the ambulance find you faster.</p>
+        <button class="btn" onclick="shareLocation()">Share Exact Location</button>
+        <div id="status"></div>
+        <script>
+            function shareLocation() {{
+                const status = document.getElementById('status');
+                status.innerText = "Locating...";
+                if (!navigator.geolocation) {{
+                    status.innerText = "Geolocation is not supported by your browser. Please verbally state your location to the dispatcher.";
+                    return;
+                }}
+                navigator.geolocation.getCurrentPosition(async (position) => {{
+                    status.innerText = "Sending location...";
+                    try {{
+                        const res = await fetch('/incidents/{incident_id}/location', {{
+                            method: 'POST',
+                            headers: {{ 'Content-Type': 'application/json' }},
+                            body: JSON.stringify({{
+                                latitude: position.coords.latitude,
+                                longitude: position.coords.longitude,
+                                accuracy: position.coords.accuracy
+                            }})
+                        }});
+                        if(res.ok) {{
+                            status.innerText = "Location received! Help is on the way.";
+                        }} else {{
+                            status.innerText = "Error sending location. Please tell the dispatcher.";
+                        }}
+                    }} catch (e) {{
+                        status.innerText = "Network error. Please tell the dispatcher.";
+                    }}
+                }}, (error) => {{
+                    status.innerText = "Location access denied. Please verbally state your location to the dispatcher.";
+                }}, {{ enableHighAccuracy: true, timeout: 10000 }});
+            }}
+        </script>
+    </body>
+    </html>
+    """
+    return html
+
+@app.post("/incidents/{incident_id}/location")
+def update_location(incident_id: str, payload: LocationPayload):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute('''
+    UPDATE incidents 
+    SET latitude = ?, longitude = ?, accuracy = ?, status = 'location_received'
+    WHERE call_sid = ?
+    ''', (payload.latitude, payload.longitude, payload.accuracy, incident_id))
+    conn.commit()
+    conn.close()
+    return {"message": "Location updated"}
+
+@app.get("/incidents/active")
+def get_active_incidents():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    # Fetch recent active incidents
+    cursor.execute("SELECT call_sid, caller_number, status, created_at, latitude, longitude FROM incidents WHERE status != 'dispatched' ORDER BY created_at DESC")
     rows = cursor.fetchall()
     conn.close()
     return [dict(row) for row in rows]
+
+# ==================== RECOMMENDATION ====================
 
 @app.post("/recommend", response_model=List[RecommendationResponse])
 def recommend_ambulance(request: RecommendRequest):
     if best_model is None:
         raise HTTPException(status_code=503, detail="Model is not loaded.")
         
-    incident = active_incidents.get(request.call_id)
-    if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found. Send POST /incoming-call first.")
-        
     conn = get_db_connection()
     cursor = conn.cursor()
+    cursor.execute("SELECT latitude, longitude FROM incidents WHERE call_sid = ?", (request.call_id,))
+    incident = cursor.fetchone()
+    
+    if not incident or incident['latitude'] is None:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Incident location not found.")
+        
     cursor.execute("SELECT ambulance_id, latitude, longitude FROM ambulances WHERE status = 'Available'")
     available_ambulances = cursor.fetchall()
     conn.close()
@@ -183,14 +253,12 @@ def recommend_ambulance(request: RecommendRequest):
     if not available_ambulances:
         raise HTTPException(status_code=404, detail="No available ambulances.")
         
-    # Auto-fetch Weather
     weather = get_weather(incident['latitude'], incident['longitude'])
     used_weather_fallback = False
     if not weather:
         weather = 'Clear'
         used_weather_fallback = True
         
-    # Auto-fetch Time
     now = datetime.now()
     hour = now.hour
     day_type = 'Weekend' if now.weekday() >= 5 else 'Weekday'
@@ -212,8 +280,7 @@ def recommend_ambulance(request: RecommendRequest):
             dist_km = haversine_distance(amb['latitude'], amb['longitude'], incident['latitude'], incident['longitude'])
             traffic_level = 'Medium'
             
-        # Model requires exactly these categories, we satisfy them without retraining
-        road_type = 'Local Road' # Internal default per instructions
+        road_type = 'Local Road'
         avg_speed = 50.0 
         
         input_df = pd.DataFrame([{
@@ -248,34 +315,35 @@ def recommend_ambulance(request: RecommendRequest):
         
     return recommendations
 
+@app.get("/ambulances/available", response_model=List[Ambulance])
+def get_available_ambulances():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT ambulance_id, latitude, longitude, status FROM ambulances WHERE status = 'Available'")
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
 @app.post("/dispatch/{ambulance_id}")
-def dispatch_ambulance(ambulance_id: str):
+def dispatch_ambulance(ambulance_id: str, call_sid: str = None):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("UPDATE ambulances SET status = 'Busy' WHERE ambulance_id = ?", (ambulance_id,))
+    if call_sid:
+        cursor.execute("UPDATE incidents SET status = 'dispatched' WHERE call_sid = ?", (call_sid,))
     conn.commit()
     conn.close()
     return {"message": f"Ambulance {ambulance_id} dispatched and marked as Busy."}
-
-class TripCompletionRequest(BaseModel):
-    ambulance_id: str
-    predicted_time: float
-    actual_time: float
-    patient_latitude: float
-    patient_longitude: float
 
 @app.post("/trips/{trip_id}/complete")
 def complete_trip(trip_id: str, request: TripCompletionRequest):
     conn = get_db_connection()
     cursor = conn.cursor()
-    
     cursor.execute('''
     INSERT INTO trips (trip_id, ambulance_id, predicted_time, actual_time, patient_latitude, patient_longitude)
     VALUES (?, ?, ?, ?, ?, ?)
     ''', (trip_id, request.ambulance_id, request.predicted_time, request.actual_time, request.patient_latitude, request.patient_longitude))
-    
     cursor.execute("UPDATE ambulances SET status = 'Available' WHERE ambulance_id = ?", (request.ambulance_id,))
-    
     conn.commit()
     conn.close()
     return {"message": f"Trip {trip_id} logged. Ambulance {request.ambulance_id} is now Available."}

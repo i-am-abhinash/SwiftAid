@@ -29,6 +29,19 @@ def init_db():
     )
     ''')
     
+    # Create incidents table
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS incidents (
+        call_sid TEXT PRIMARY KEY,
+        caller_number TEXT,
+        status TEXT,
+        created_at TEXT,
+        latitude REAL,
+        longitude REAL,
+        accuracy REAL
+    )
+    ''')
+    
     # Check if we need to seed
     cursor.execute('SELECT COUNT(*) FROM ambulances')
     count = cursor.fetchone()[0]

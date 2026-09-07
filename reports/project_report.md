@@ -32,26 +32,31 @@ We evaluated three models on an 80/20 train/test split. The metrics below highli
 
 ## 5. System Architecture
 ```text
-[ E911 / Carrier Location ] --> POST /incoming-call
+[ Caller Phone (Twilio Voice) ] --> POST /twilio/voice
                                       |
-[ Dispatcher Dashboard ]  --> POST /recommend
+[ Twilio SMS ] <----------------------| (Sends Location Link)
+                                      |
+[ Caller Browser GPS ] -----------> POST /incidents/.../location
+                                      |
+[ Dispatcher Dashboard ]  --------> GET /incidents/active
                                       |
 [ FastAPI Backend ] <------> [ Open-Meteo (Weather) ]
         |             <------> [ OSRM / Google Routes (Traffic) ]
         v
 [ Gradient Boosting ML Model ]
 ```
-- **Automated Input Collection (Zero-Manual-Entry Design):** Time is critical. The dispatcher never types weather, traffic, hour, day, or road type. The incoming call payload provides coordinates; the backend automatically queries live weather APIs and routing APIs (simulated in this prototype) to build the feature vector in real-time. The system falls back safely to haversine distance if external APIs fail.
-- **Frontend:** Provides a map-based incident view (editable only as an override) and displays ranked recommendations.
-- **Backend (FastAPI):** Assembles API data, ranks ambulances, and tracks fleet status via SQLite.
-- **Database:** Stores current fleet status and logs completed trips.
+- **Real Call & Location Capture:** A real phone number is integrated via Twilio. When called, it greets the user and sends an SMS link. The link requests precise GPS location via the browser's Geolocation API. This captures real user coordinates rather than simulated payloads.
+- **Automated Input Collection (Zero-Manual-Entry Design):** Time is critical. The dispatcher never types coordinates, weather, traffic, hour, day, or road type. Once the location is received from the caller's phone, the backend automatically queries live weather and routing APIs to build the feature vector in real-time.
+- **Frontend:** Provides a live incident queue that polls for active calls and auto-triggers ambulance recommendations the moment GPS data arrives.
+- **Backend (FastAPI):** Assembles API data, ranks ambulances, interfaces with Twilio webhooks, and tracks fleet status via SQLite.
+- **Database:** Stores incidents, current fleet status, and logs completed trips.
 
 ## 6. Limitations & Considerations
 While highly functional, this prototype has several constraints:
+- **SMS Location limitation:** This flow depends on the caller having a smartphone with SMS, a working browser, and granting location permissions. This takes extra interaction and time, and is meaningfully slower and less reliable than true E911 carrier location (which is instant and requires no caller action).
 - **Synthetic Data:** The model learns from simulated patterns, not real historical local data. It must be retrained on genuine local dispatch logs before real-world use.
-- **Prediction Not Guaranteed:** Traffic conditions can change abruptly *after* an ambulance is dispatched.
-- **Unusual Events:** The model does not account for major road closures, accidents, or extreme anomalies.
 - **Safety First:** This is a **decision-support tool**. It assists but *does not replace* the human dispatcher.
 
-## 7. Privacy Notes
-No real patient data is used or stored in this system. All incidents are processed using anonymous coordinates, and internal tracking utilizes generic IDs (e.g., `AMB-001`, `TRP-101`) to comply with healthcare data privacy standards.
+## 7. Privacy & Safety Notes
+- **Personal Data:** Real phone numbers and real GPS coordinates are personal data. For any demo, test/personal numbers are used, and caller IDs are masked in the UI. Never publish real caller data.
+- **No Real EMS Connection:** This system operates on an independent Twilio number and is not tied to the actual 911 emergency network. Internal tracking utilizes generic IDs (e.g., `AMB-001`, `TRP-101`) to comply with healthcare data privacy standards.
