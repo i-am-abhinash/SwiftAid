@@ -1,5 +1,13 @@
 # SwiftAid
 
+<p align="center">
+  <img src="./docs/readme-hero.svg" width="100%" alt="SwiftAid — Ambulance ETA prediction &amp; dispatch support" />
+</p>
+
+<p align="center">
+  <a href="#core-features--zero-manual-entry-design">Core Features &amp; Zero-Manual-Entry Design</a> &nbsp;·&nbsp; <a href="#system-architecture">System Architecture</a> &nbsp;·&nbsp; <a href="#how-to-run-locally">How to Run Locally</a>
+</p>
+
 **Intelligent ambulance arrival-time prediction and dispatch assistance.**
 
 SwiftAid is a machine-learning-powered decision-support tool that helps emergency medical dispatchers choose the most suitable available ambulance. It predicts the estimated time of arrival (ETA) for each ambulance in the fleet, recommending the fastest option while leaving the final dispatch decision to a human operator.
