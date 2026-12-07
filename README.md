@@ -1,8 +1,19 @@
-# 🚨 SwiftAid: Intelligent Ambulance Arrival-Time Prediction & Dispatch Assistance System
+# SwiftAid
+
+**Intelligent ambulance arrival-time prediction and dispatch assistance.**
 
 SwiftAid is a machine-learning-powered decision-support tool that helps emergency medical dispatchers choose the most suitable available ambulance. It predicts the estimated time of arrival (ETA) for each ambulance in the fleet, recommending the fastest option while leaving the final dispatch decision to a human operator.
 
-## ✨ Core Features & Zero-Manual-Entry Design
+## Contents
+
+- [Core Features & Zero-Manual-Entry Design](#core-features--zero-manual-entry-design)
+- [Machine Learning Approach](#machine-learning-approach)
+- [System Architecture](#system-architecture)
+- [Directory Structure](#directory-structure)
+- [How to Run Locally](#how-to-run-locally)
+- [Limitations & Disclaimers](#limitations--disclaimers)
+
+## Core Features & Zero-Manual-Entry Design
 Time is critical in an emergency. SwiftAid is built with a **Zero-Manual-Entry** critical path:
 - **Automated Location:** The system simulates receiving a patient's coordinates directly from telecom emergency location services (e.g., E911).
 - **Live Weather & Traffic:** The backend automatically fetches live weather data (via Open-Meteo) and live traffic/routing data to build the predictive feature vector. 
@@ -10,18 +21,18 @@ Time is critical in an emergency. SwiftAid is built with a **Zero-Manual-Entry**
 - **Fast Predictions:** The ML model evaluates all available ambulances and ranks them in milliseconds.
 - **One-Click Dispatch:** The dispatcher simply reviews the ranked list and clicks "Dispatch" to assign the ambulance and mark it as busy in the database.
 
-## 🧠 Machine Learning Approach
+## Machine Learning Approach
 This project frames ETA prediction as a **Supervised Regression** problem. 
 We utilize a **Gradient Boosting Regressor** (`scikit-learn`), which outperformed standard Multiple Linear Regression by natively capturing the non-linear, multiplicative effects of traffic congestion and severe weather on travel times. 
 *Note: Due to a lack of usable real-world dispatch data with correlated features, the model is trained on a highly realistic **synthetic dataset** generated specifically for this prototype.*
 
-## 🏗️ System Architecture
+## System Architecture
 - **Frontend Dashboard:** Plain HTML/JS/CSS interface for lightning-fast loading and simplicity.
 - **Backend API:** Built with **FastAPI** to handle concurrent API requests, prediction processing, and database interactions.
 - **Database:** **SQLite** manages the real-time state of the ambulance fleet (`Available`/`Busy`) and logs completed trips for future model retraining.
 - **ML Pipeline:** Pre-trained Gradient Boosting model exported via `joblib`, loaded into memory on server startup.
 
-## 📂 Directory Structure
+## Directory Structure
 ```text
 SwiftAid/
 ├── api/
@@ -40,7 +51,7 @@ SwiftAid/
 └── README.md             # Project documentation
 ```
 
-## 🚀 How to Run Locally
+## How to Run Locally
 
 1. **Clone the repository:**
    ```bash
@@ -75,7 +86,7 @@ SwiftAid/
    ```
    Then open `frontend/index.html` in your browser.
 
-## ⚠️ Limitations & Disclaimers
+## Limitations & Disclaimers
 - **Decision Support Only:** This system assists but *does not replace* the human dispatcher.
 - **Synthetic Training Data:** The model must be retrained on genuine local dispatch logs before deployment in a real city.
 - **Unpredictable Anomalies:** The system cannot account for sudden road closures, active accidents, or major anomalies occurring *after* dispatch.
